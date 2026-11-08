@@ -43,7 +43,10 @@ def run_pipeline():
         save_rejected_records(rejected_customers, rejected_orders)
 
         logger.info("Step 4: Loading data into PostgreSQL")
-        load_data(valid_customers, valid_orders)
+
+        load_metrics = load_data(valid_customers, valid_orders)
+
+        logger.info("Final load summary: %s", load_metrics)
 
         logger.info("ETL PIPELINE COMPLETED SUCCESSFULLY")
 
