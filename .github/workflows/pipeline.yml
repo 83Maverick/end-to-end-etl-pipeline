@@ -47,7 +47,7 @@ jobs:
             -c "SELECT run_id, status, customers_valid, customers_rejected, orders_valid, orders_rejected FROM etl_runs"
       - name: Upload reports and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: etl-output
           path: |
