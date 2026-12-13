@@ -1,12 +1,16 @@
-
 import logging
+import os
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-LOGS_DIR = PROJECT_ROOT / "logs"
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
-LOG_FILE = LOGS_DIR / "etl_pipeline.log"
+
+def _log_file() -> Path:
+    # ETL_LOG_FILE lets tests and deployments redirect logs.
+    override = os.getenv("ETL_LOG_FILE")
+    path = Path(override) if override else PROJECT_ROOT / "logs" / "etl_pipeline.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -18,9 +22,7 @@ def get_logger(name: str) -> logging.Logger:
             "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
         )
 
-        file_handler = logging.FileHandler(
-            LOG_FILE, encoding="utf-8"
-        )
+        file_handler = logging.FileHandler(_log_file(), encoding="utf-8")
         file_handler.setFormatter(formatter)
 
         console_handler = logging.StreamHandler()

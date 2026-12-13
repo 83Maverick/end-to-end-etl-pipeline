@@ -13,7 +13,7 @@ This project simulates a small customer and order data processing workflow. It s
 - **Data Quality Checks:** Handle missing customer information, duplicate IDs, invalid amounts, invalid dates, and orders referencing unknown customers.
 - **Rejected Record Reports:** Export rejected customers and orders to CSV files with rejection reasons.
 - **PostgreSQL Integration:** Load valid records into relational database tables using SQLAlchemy and Psycopg.
-- **Duplicate-Safe Loading:** Use `ON CONFLICT DO NOTHING` to avoid inserting records with existing primary keys.
+- **Duplicate-Safe Loading:** Upsert with `ON CONFLICT DO UPDATE`, only touching rows whose values changed; reports inserted/updated/unchanged counts.
 - **Logging and Error Handling:** Record pipeline execution details and errors in a log file.
 - **Automated Testing:** Use Pytest to validate transformation and data-quality rules.
 - **Environment Configuration:** Store database connection settings in a `.env` file.
@@ -39,13 +39,18 @@ end-to-end-etl-pipeline/
 ├── logs/
 ├── reports/
 ├── sql/
+│   └── schema.sql
 ├── src/
 │   ├── db.py
+│   ├── init_db.py
+│   ├── runs.py
 │   ├── extract.py
 │   ├── load.py
 │   ├── logger_config.py
 │   ├── report.py
 │   └── transform.py
+├── .github/workflows/ci.yml
+├── pyproject.toml
 ├── tests/
 │   └── test_transform.py
 ├── .env
@@ -84,8 +89,9 @@ The pipeline checks customer and order data for common data-quality problems.
 
 ### Customers
 
-- Reject records with missing customer names or email addresses.
-- Reject duplicate customer IDs after the first occurrence.
+- Reject records with missing customer IDs, names or email addresses, and malformed emails.
+- Emails are lower-cased; blank cities become NULL.
+- Reject duplicate customer IDs after the first *valid* occurrence.
 - Clean string fields by trimming surrounding whitespace.
 
 ### Orders
@@ -93,7 +99,8 @@ The pipeline checks customer and order data for common data-quality problems.
 - Reject duplicate order IDs after the first occurrence.
 - Reject invalid or non-positive order amounts.
 - Reject invalid order dates.
-- Reject orders referencing customer IDs that do not exist in the valid customer dataset.
+- Reject orders with an unknown status (Completed, Pending, Shipped, Cancelled, Refunded; case-insensitive).
+- Reject orders referencing customers that are in neither the current valid batch nor the database.
 
 Rejected records include a `rejection_reason` field to explain why they failed validation.
 
@@ -147,37 +154,21 @@ Replace `your_local_password` with your local PostgreSQL password. Never commit 
 
 ### 5. Create the database
 
-Create a PostgreSQL database named `etl_pipeline_db`, or use another database and update `DB_NAME` accordingly.
+Create an empty PostgreSQL database named `etl_pipeline_db` (or change `DB_NAME`). The tables (`customers`, `orders`, `etl_runs`) are created automatically from [sql/schema.sql](sql/schema.sql) on every run, or manually with:
 
-Connect to the database in pgAdmin and execute:
-
-```sql
-CREATE TABLE IF NOT EXISTS public.customers (
-    customer_id INTEGER PRIMARY KEY,
-    customer_name VARCHAR(100) NOT NULL,
-    email VARCHAR(255) NOT NULL,
-    city VARCHAR(100)
-);
-
-CREATE TABLE IF NOT EXISTS public.orders (
-    order_id INTEGER PRIMARY KEY,
-    customer_id INTEGER NOT NULL
-        REFERENCES public.customers(customer_id),
-    order_date DATE NOT NULL,
-    amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
-    status VARCHAR(30) NOT NULL
-);
+```powershell
+python -m src.init_db
 ```
 
 ### 6. Run the pipeline
 
-From the project root directory:
-
 ```powershell
-python main.py
+python main.py                         # full run
+python main.py --dry-run               # validate and report, no database access
+python main.py --input-dir C:/data/csvs --reports-dir C:/data/reports
 ```
 
-The pipeline extracts the CSV files, transforms the data, generates rejection reports, and loads valid records into PostgreSQL.
+Each run is recorded in the `etl_runs` table (status, source/valid/rejected counts, error message). Rejection reports are written to `reports/rejected_*.csv` (latest) and `reports/history/` (timestamped).
 
 ## Run Automated Tests
 
@@ -187,7 +178,7 @@ Execute the test suite with:
 python -m pytest -v
 ```
 
-The current test suite contains five transformation tests covering missing customer information, non-positive order amounts, duplicate customer IDs, unknown customer references, and invalid order dates.
+The suite (unit tests for extract, transform, reports and a dry-run end-to-end test, plus Postgres integration tests that use a throw-away schema and skip if no database is reachable) runs with `python -m pytest -v`. CI runs it with ruff on every push.
 
 ## Sample Data and Expected Results
 

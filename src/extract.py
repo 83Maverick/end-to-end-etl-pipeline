@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pandas as pd
+
 from src.logger_config import get_logger
 
 logger = get_logger(__name__)
@@ -26,10 +27,10 @@ REQUIRED_COLUMNS = {
 }
 
 
-def extract_csv(file_name: str) -> pd.DataFrame:
+def extract_csv(file_name: str, data_dir: Path | None = None) -> pd.DataFrame:
     """Read and validate a CSV file."""
 
-    file_path = DATA_DIR / file_name
+    file_path = Path(data_dir or DATA_DIR) / file_name
 
     if not file_path.exists():
         raise FileNotFoundError(
@@ -39,7 +40,7 @@ def extract_csv(file_name: str) -> pd.DataFrame:
     try:
         df = pd.read_csv(file_path)
     except pd.errors.EmptyDataError:
-        raise ValueError(f"CSV file is empty: {file_name}")
+        raise ValueError(f"CSV file is empty: {file_name}") from None
 
     if df.empty:
         raise ValueError(
@@ -57,11 +58,7 @@ def extract_csv(file_name: str) -> pd.DataFrame:
                 f"{sorted(missing_columns)}"
             )
 
-    logger.info(
-    "Extracted %s rows from %s",
-    len(df),
-    file_name,
-)
+    logger.info("Extracted %s rows from %s", len(df), file_name)
 
     return df
 

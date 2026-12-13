@@ -1,115 +1,123 @@
+"""Validation and cleaning rules for customers and orders."""
+
+from collections.abc import Iterable
 
 import pandas as pd
+
+EMAIL_PATTERN = r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
+
+VALID_STATUSES = {
+    "completed": "Completed",
+    "pending": "Pending",
+    "shipped": "Shipped",
+    "cancelled": "Cancelled",
+    "refunded": "Refunded",
+}
+
+
+def _clean_text(series: pd.Series) -> pd.Series:
+    """Trim whitespace; missing values become empty strings."""
+    return series.astype("object").where(series.notna(), "").astype(str).str.strip()
+
+
+def _to_int_id(series: pd.Series) -> pd.Series:
+    """Coerce to nullable integers; non-numeric or fractional ids become <NA>."""
+    numeric = pd.to_numeric(series, errors="coerce")
+    numeric = numeric.where(numeric.isna() | (numeric % 1 == 0))
+    return numeric.astype("Int64")
+
+
+def _add_reason(df: pd.DataFrame, mask: pd.Series, reason: str) -> None:
+    df.loc[mask, "rejection_reason"] += reason + "; "
+
+
+def _split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    ok = df["rejection_reason"].eq("")
+    valid = df[ok].drop(columns=["rejection_reason"]).reset_index(drop=True)
+    rejected = df[~ok].copy()
+    return valid, rejected
+
+
+def _flag_duplicates(df: pd.DataFrame, column: str, reason: str) -> None:
+    """Flag repeated ids, but only among rows that are otherwise valid.
+
+    This stops an invalid first occurrence from causing a later, valid
+    row with the same id to be rejected as a duplicate.
+    """
+    candidates = df["rejection_reason"].eq("") & df[column].notna()
+    duplicate = candidates & df[column].where(candidates).duplicated(keep="first")
+    _add_reason(df, duplicate, reason)
 
 
 def transform_customers(
     customers: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-
     df = customers.copy()
 
-    df["customer_name"] = df["customer_name"].fillna("").str.strip()
-    df["email"] = df["email"].fillna("").str.strip()
+    df["customer_id"] = _to_int_id(df["customer_id"])
+    df["customer_name"] = _clean_text(df["customer_name"])
+    df["email"] = _clean_text(df["email"]).str.lower()
+    city = _clean_text(df["city"])
+    df["city"] = city.where(city.ne(""), None)
 
-    # Initialize rejection reason BEFORE adding reasons
     df["rejection_reason"] = ""
 
-    missing_id = df["customer_id"].isna()
-    duplicate_id = (
-        df["customer_id"].duplicated(keep="first") & ~missing_id
+    _add_reason(df, df["customer_id"].isna(), "Missing customer_id")
+    _add_reason(df, df["customer_name"].eq(""), "Missing customer_name")
+    _add_reason(df, df["email"].eq(""), "Missing email")
+    _add_reason(
+        df,
+        df["email"].ne("") & ~df["email"].str.match(EMAIL_PATTERN, na=False),
+        "Invalid email",
     )
+    _flag_duplicates(df, "customer_id", "Duplicate customer_id")
 
-    missing_name = df["customer_name"].eq("")
-    invalid_email = (
-    df["email"].ne("")
-    & ~df["email"].str.match(
-        r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$",
-        na=False,
-    )
-)
-
-    df.loc[missing_id, "rejection_reason"] += "Missing customer_id; "
-    df.loc[duplicate_id, "rejection_reason"] += "Duplicate customer_id; "
-    df.loc[missing_name, "rejection_reason"] += "Missing customer_name; "
-    df.loc[invalid_email, "rejection_reason"] += "Invalid email; "
-
-    valid = df[df["rejection_reason"].eq("")].drop(
-        columns=["rejection_reason"]
-    )
-
-    rejected = df[~df["rejection_reason"].eq("")].copy()
-
-    return valid, rejected
+    return _split(df)
 
 
 def transform_orders(
     orders: pd.DataFrame,
     valid_customers: pd.DataFrame,
+    known_customer_ids: Iterable[int] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Validate orders.
 
+    ``known_customer_ids`` are customers that already exist in the
+    database, so orders can reference customers outside the current batch.
+    """
     df = orders.copy()
 
-    df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
-    df["order_date"] = pd.to_datetime(
-        df["order_date"], errors="coerce"
-    )
+    df["order_id"] = _to_int_id(df["order_id"])
+    df["customer_id"] = _to_int_id(df["customer_id"])
+    df["amount"] = pd.to_numeric(df["amount"], errors="coerce").round(2)
+    df["order_date"] = pd.to_datetime(df["order_date"], errors="coerce")
+
+    status = _clean_text(df["status"])
+    df["status"] = status.str.lower().map(VALID_STATUSES)
+
+    known = set(valid_customers["customer_id"].dropna())
+    known |= set(known_customer_ids or [])
 
     df["rejection_reason"] = ""
 
-    missing_id = df["order_id"].isna()
-    duplicate_id = (
-        df["order_id"].duplicated(keep="first") & ~missing_id
+    missing_customer = df["customer_id"].isna()
+
+    _add_reason(df, df["order_id"].isna(), "Missing order_id")
+    _add_reason(df, df["amount"].isna() | (df["amount"] <= 0), "Invalid amount")
+    _add_reason(df, df["order_date"].isna(), "Invalid order_date")
+    _add_reason(df, df["status"].isna(), "Invalid status")
+    _add_reason(df, missing_customer, "Missing customer_id")
+    _add_reason(
+        df,
+        ~missing_customer & ~df["customer_id"].isin(known),
+        "Unknown customer_id",
     )
+    _flag_duplicates(df, "order_id", "Duplicate order_id")
 
-    invalid_amount = df["amount"].isna() | (df["amount"] <= 0)
-    invalid_date = df["order_date"].isna()
+    # Keep the original text for rejected rows so reports show what was received.
+    rejected_mask = df["rejection_reason"].ne("")
+    df["status"] = df["status"].where(~rejected_mask | df["status"].notna(), status)
 
-    missing_customer_id = df["customer_id"].isna()
-
-    known_customer_ids = set(valid_customers["customer_id"])
-
-    unknown_customer = (
-        ~missing_customer_id
-        & ~df["customer_id"].isin(known_customer_ids)
-    )
-
-    df.loc[missing_id, "rejection_reason"] += "Missing order_id; "
-    df.loc[duplicate_id, "rejection_reason"] += "Duplicate order_id; "
-    df.loc[invalid_amount, "rejection_reason"] += "Invalid amount; "
-    df.loc[invalid_date, "rejection_reason"] += "Invalid order_date; "
-
-    df.loc[missing_customer_id, "rejection_reason"] += (
-        "Missing customer_id; "
-    )
-
-    df.loc[unknown_customer, "rejection_reason"] += (
-        "Unknown customer_id; "
-    )
-
-    valid = df[df["rejection_reason"].eq("")].drop(
-        columns=["rejection_reason"]
-    )
-
-    rejected = df[~df["rejection_reason"].eq("")].copy()
-
+    valid, rejected = _split(df)
+    valid["order_date"] = valid["order_date"].dt.date
     return valid, rejected
-
-
-if __name__ == "__main__":
-    from src.extract import extract_csv
-
-    customers = extract_csv("customers.csv")
-    orders = extract_csv("orders.csv")
-
-    valid_customers, rejected_customers = transform_customers(customers)
-    valid_orders, rejected_orders = transform_orders(
-        orders, valid_customers
-    )
-
-    print("\nCustomer validation")
-    print(f"Valid: {len(valid_customers)}")
-    print(f"Rejected: {len(rejected_customers)}")
-
-    print("\nOrder validation")
-    print(f"Valid: {len(valid_orders)}")
-    print(f"Rejected: {len(rejected_orders)}")

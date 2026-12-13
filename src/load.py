@@ -1,5 +1,6 @@
 
-from sqlalchemy import MetaData, Table, literal_column, or_
+import pandas as pd
+from sqlalchemy import MetaData, Table, literal_column, or_, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from src.db import get_engine
@@ -54,8 +55,23 @@ def upsert_records(connection, table, records, conflict_column, update_columns):
     }
 
 
-def load_data(valid_customers, valid_orders):
-    engine = get_engine()
+def fetch_existing_customer_ids(engine, schema: str = "public") -> set[int]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(f'SELECT customer_id FROM "{schema}".customers')
+        )
+        return {row[0] for row in rows}
+
+
+def _records(df: pd.DataFrame) -> list[dict]:
+    """DataFrame -> plain Python dicts, with NA/NaN converted to None."""
+    clean = df.astype("object").where(df.notna(), None)
+    return clean.to_dict(orient="records")
+
+
+def load_data(valid_customers, valid_orders, engine=None, schema: str = "public"):
+    owns_engine = engine is None
+    engine = engine or get_engine()
 
     try:
         metadata = MetaData()
@@ -63,14 +79,14 @@ def load_data(valid_customers, valid_orders):
         customers_table = Table(
             "customers",
             metadata,
-            schema="public",
+            schema=schema,
             autoload_with=engine,
         )
 
         orders_table = Table(
             "orders",
             metadata,
-            schema="public",
+            schema=schema,
             autoload_with=engine,
         )
 
@@ -78,7 +94,7 @@ def load_data(valid_customers, valid_orders):
             customer_metrics = upsert_records(
                 connection,
                 customers_table,
-                valid_customers.to_dict(orient="records"),
+                _records(valid_customers),
                 "customer_id",
                 ["customer_name", "email", "city"],
             )
@@ -86,7 +102,7 @@ def load_data(valid_customers, valid_orders):
             order_metrics = upsert_records(
                 connection,
                 orders_table,
-                valid_orders.to_dict(orient="records"),
+                _records(valid_orders),
                 "order_id",
                 ["customer_id", "order_date", "amount", "status"],
             )
@@ -104,4 +120,5 @@ def load_data(valid_customers, valid_orders):
         raise
 
     finally:
-        engine.dispose()
+        if owns_engine:
+            engine.dispose()
